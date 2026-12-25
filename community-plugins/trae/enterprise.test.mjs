@@ -1057,3 +1057,31 @@ test("two enterprise seats without uid or name rotate to different conversation_
   expect(taskBodies[3].conversation_id).not.toBe(taskBodies[2].conversation_id)
   expect(taskBodies[1].conversation_id).not.toBe(taskBodies[3].conversation_id)
 })
+
+test("Credits first falls back to the console on a task 1005 for seats without uid or name, each on its own", async () => {
+  const { client } = consoleApart()
+  f.route("POST /api/agent/v3/llm_utils_chat", () => json({ code: 4011, message: "access_rejected [U002]" }, 403))
+  f.route("POST /api/agent/v3/create_agent_task", () => sse([["error", { code: 1005, message: "model not in plan" }]]))
+  f.route("POST /console/api/agent/v3/llm_utils_chat", ok)
+  const seat = (id, deviceId) => signedIn({ uid: "", accountId: "", name: undefined, access: jwtOf({ data: { id } }), deviceId, api: ENT, host: ENT })
+  const a = seat(101, "111111111111111111")
+  const b = seat(202, "222222222222222222")
+  // one run: a falls back to the console on 1005 and stays there; b still asks
+  // the consumer gateway and the task first, so a's mark is keyed to a alone
+  const hooks = await TraeCNAuthPlugin({ client, magpie: optionWith(true) })
+  const optsA = await hooks.auth.loader(async () => a)
+  const optsB = await hooks.auth.loader(async () => b)
+  const go = (opts) => opts.fetch(opts.baseURL + "/chat/completions", { method: "POST", body: JSON.stringify({ model: "glm-5", messages: [{ role: "user", content: "hi" }] }) })
+  const first = await go(optsA)
+  expect(first.status).toBe(200)
+  expect(await first.text()).toContain("ok")
+  expect(chats()).toEqual(["/api/agent/v3/llm_utils_chat", "/console/api/agent/v3/llm_utils_chat"])
+  f.seen.length = 0
+  const again = await go(optsA)
+  expect(again.status).toBe(200)
+  expect(chats()).toEqual(["/console/api/agent/v3/llm_utils_chat"])
+  f.seen.length = 0
+  const other = await go(optsB)
+  expect(other.status).toBe(200)
+  expect(chats()).toEqual(["/api/agent/v3/llm_utils_chat", "/console/api/agent/v3/llm_utils_chat"])
+})
